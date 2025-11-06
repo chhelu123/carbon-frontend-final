@@ -86,6 +86,13 @@ export const getUserWallet = async (userId, role) => {
   return response.data;
 };
 
+export const getAvailableCredits = async (projectId, userId) => {
+  const response = await axios.get(`${API_BASE}/marketplace/available-credits/${projectId}/${userId}`, {
+    headers: getAuthHeaders()
+  });
+  return response.data;
+};
+
 // Portfolio APIs
 export const getUserPortfolio = async (userId) => {
   const response = await axios.get(`${API_BASE}/portfolio/credits/${userId}`, {
@@ -117,6 +124,17 @@ export const transferCredits = async (data) => {
 
 export const retireCredits = async (data) => {
   const response = await axios.post(`${API_BASE}/portfolio/retire`, data, {
+    headers: getAuthHeaders()
+  });
+  return response.data;
+};
+
+// Connect wallet
+export const connectWallet = async (walletAddress, userId) => {
+  const response = await axios.post(`${API_BASE}/auth/connect-wallet`, {
+    walletAddress,
+    userId
+  }, {
     headers: getAuthHeaders()
   });
   return response.data;

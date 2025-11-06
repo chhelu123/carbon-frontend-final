@@ -10,12 +10,22 @@ function Marketplace() {
   const [sortBy, setSortBy] = useState('price');
   const [walletConnected, setWalletConnected] = useState(false);
   const [walletAddress, setWalletAddress] = useState('');
-  const [usdtBalance, setUsdtBalance] = useState('0');
+  const [usdcBalance, setUsdcBalance] = useState('0');
   const [bccBalance, setBccBalance] = useState('0');
 
   useEffect(() => {
     fetchListings();
     checkWalletConnection();
+  }, []);
+
+  useEffect(() => {
+    // Check if user has wallet address in localStorage
+    const user = JSON.parse(localStorage.getItem('user') || '{}');
+    if (user.walletAddress) {
+      setWalletConnected(true);
+      setWalletAddress(user.walletAddress);
+      updateBalances();
+    }
   }, []);
 
   const checkWalletConnection = async () => {
@@ -26,6 +36,35 @@ function Marketplace() {
     }
   };
 
+  const disconnectWallet = async () => {
+    try {
+      setWalletConnected(false);
+      setWalletAddress('');
+      setUsdcBalance('0');
+      setBccBalance('0');
+      
+      // Update localStorage
+      const user = JSON.parse(localStorage.getItem('user') || '{}');
+      const updatedUser = { ...user, walletAddress: null };
+      localStorage.setItem('user', JSON.stringify(updatedUser));
+      
+      // Update backend
+      await fetch('http://localhost:5000/api/auth/update-wallet', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${localStorage.getItem('token')}`
+        },
+        body: JSON.stringify({
+          walletAddress: null,
+          userId: user.id
+        })
+      });
+    } catch (error) {
+      console.error('Error disconnecting wallet:', error);
+    }
+  };
+
   const connectWallet = async () => {
     try {
       const result = await web3Service.connectWallet();
@@ -33,6 +72,30 @@ function Marketplace() {
         setWalletConnected(true);
         setWalletAddress(result.account);
         await updateBalances();
+        
+        // Save wallet address to backend and localStorage
+        const user = JSON.parse(localStorage.getItem('user'));
+        if (user) {
+          try {
+            await fetch('http://localhost:5000/api/auth/update-wallet', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${localStorage.getItem('token')}`
+              },
+              body: JSON.stringify({
+                walletAddress: result.account,
+                userId: user.id
+              })
+            });
+            
+            // Update user in localStorage
+            const updatedUser = { ...user, walletAddress: result.account };
+            localStorage.setItem('user', JSON.stringify(updatedUser));
+          } catch (error) {
+            console.error('Error saving wallet address:', error);
+          }
+        }
       } else {
         alert('Failed to connect wallet: ' + result.error);
       }
@@ -43,9 +106,9 @@ function Marketplace() {
 
   const updateBalances = async () => {
     try {
-      const usdt = await web3Service.getUSDTBalance();
+      const usdc = await web3Service.getUSDCBalance();
       const bcc = await web3Service.getBCCBalance();
-      setUsdtBalance(usdt);
+      setUsdcBalance(usdc);
       setBccBalance(bcc);
     } catch (error) {
       console.error('Error updating balances:', error);
@@ -55,9 +118,10 @@ function Marketplace() {
   const fetchListings = async () => {
     try {
       const data = await getMarketplaceListings();
-      setListings(data);
+      setListings(data.listings || []);
     } catch (error) {
       console.error('Error fetching listings:', error);
+      setListings([]);
     } finally {
       setLoading(false);
     }
@@ -69,29 +133,36 @@ function Marketplace() {
       return;
     }
 
-    if (parseFloat(usdtBalance) < totalPrice) {
-      alert(`Insufficient USDT balance. You have ${usdtBalance} USDT but need ${totalPrice} USDT`);
+    if (parseFloat(usdcBalance) < totalPrice) {
+      alert(`Insufficient USDC balance. You have ${usdcBalance} USDC but need ${totalPrice} USDC`);
       return;
     }
 
     setPurchasing(prev => ({ ...prev, [listingId]: true }));
     
     try {
-      // First update database
+      // First execute blockchain transaction
+      const txHash = await web3Service.buyCredits(listingId, amount, totalPrice);
+      console.log('Blockchain transaction successful:', txHash);
+      
+      // Only update database after successful blockchain transaction
       await purchaseCredits({
         listingId,
         creditsToBuy: amount,
         buyerId: JSON.parse(localStorage.getItem('user')).id
       });
       
-      // Then execute blockchain transaction
-      const txHash = await web3Service.buyCredits(listingId, amount, totalPrice);
-      console.log('Blockchain transaction:', txHash);
+      // Remove the listing from UI if fully purchased
+      setListings(prev => prev.filter(l => l._id !== listingId || l.creditsAvailable > amount));
       
+      // Refresh listings and balances
       await fetchListings();
       await updateBalances();
       alert(`Credits purchased successfully! Transaction: ${txHash}`);
     } catch (error) {
+      console.error('Purchase error:', error);
+      // Refresh listings on error to show current state
+      await fetchListings();
       alert('Purchase failed: ' + error.message);
     } finally {
       setPurchasing(prev => ({ ...prev, [listingId]: false }));
@@ -227,7 +298,7 @@ function Marketplace() {
                     </div>
                   )}
                 </div>
-                {!walletConnected && (
+                {!walletConnected ? (
                   <button
                     onClick={connectWallet}
                     style={{
@@ -242,6 +313,22 @@ function Marketplace() {
                     }}
                   >
                     Connect
+                  </button>
+                ) : (
+                  <button
+                    onClick={disconnectWallet}
+                    style={{
+                      background: '#64748b',
+                      color: 'white',
+                      border: 'none',
+                      padding: '8px 16px',
+                      borderRadius: '8px',
+                      fontSize: '12px',
+                      fontWeight: '600',
+                      cursor: 'pointer'
+                    }}
+                  >
+                    Disconnect
                   </button>
                 )}
               </div>
@@ -264,12 +351,12 @@ function Marketplace() {
                       fontSize: '16px',
                       fontWeight: '700',
                       color: '#1e40af'
-                    }}>{parseFloat(usdtBalance).toFixed(2)}</div>
+                    }}>{parseFloat(usdcBalance).toFixed(2)}</div>
                     <div style={{
                       fontSize: '12px',
                       color: '#1e40af',
                       fontWeight: '600'
-                    }}>USDT</div>
+                    }}>USDC</div>
                   </div>
                   
                   <div style={{
@@ -633,7 +720,7 @@ function Marketplace() {
                   >
                     Connect Wallet to Buy
                   </button>
-                ) : parseFloat(usdtBalance) < (listing.creditsAvailable * listing.pricePerCredit) ? (
+                ) : parseFloat(usdcBalance) < (listing.creditsAvailable * listing.pricePerCredit) ? (
                   <button
                     disabled
                     style={{
@@ -648,7 +735,7 @@ function Marketplace() {
                       cursor: 'not-allowed'
                     }}
                   >
-                    Insufficient USDT Balance
+                    Insufficient USDC Balance
                   </button>
                 ) : (
                   <button

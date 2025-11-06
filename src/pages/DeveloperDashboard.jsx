@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { getDeveloperProjects, getUserWallet } from '../services/api';
+import { getDeveloperProjects, getUserWallet, getAvailableCredits } from '../services/api';
 import web3Service from '../services/web3';
 
 function DeveloperDashboard() {
@@ -12,6 +12,7 @@ function DeveloperDashboard() {
   const [walletAddress, setWalletAddress] = useState('');
   const [cciBalance, setCciBalance] = useState(0);
   const [usdtBalance, setUsdtBalance] = useState(0);
+  const [projectCredits, setProjectCredits] = useState({});
 
   useEffect(() => {
     fetchProjects();
@@ -23,6 +24,19 @@ function DeveloperDashboard() {
       const user = JSON.parse(localStorage.getItem('user'));
       const data = await getDeveloperProjects(user.id);
       setProjects(data);
+      
+      // Fetch available credits for each project
+      const creditsData = {};
+      for (const project of data) {
+        try {
+          const credits = await getAvailableCredits(project._id, user.id);
+          creditsData[project._id] = credits;
+        } catch (error) {
+          console.error(`Error fetching credits for project ${project._id}:`, error);
+          creditsData[project._id] = { availableCredits: 0, alreadyListed: 0, totalSold: 0 };
+        }
+      }
+      setProjectCredits(creditsData);
     } catch (error) {
       console.error('Error fetching projects:', error);
     } finally {
@@ -48,9 +62,28 @@ function DeveloperDashboard() {
       setCciBalance(0);
       setUsdtBalance(0);
       
-      const user = JSON.parse(localStorage.getItem('user'));
-      user.walletAddress = result.account;
-      localStorage.setItem('user', JSON.stringify(user));
+      // Save wallet address to database
+      try {
+        const user = JSON.parse(localStorage.getItem('user'));
+        const response = await fetch('http://localhost:5000/api/auth/update-wallet', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${localStorage.getItem('token')}`
+          },
+          body: JSON.stringify({
+            userId: user.id,
+            walletAddress: result.account
+          })
+        });
+        
+        if (response.ok) {
+          user.walletAddress = result.account;
+          localStorage.setItem('user', JSON.stringify(user));
+        }
+      } catch (error) {
+        console.error('Failed to save wallet address:', error);
+      }
     } else {
       alert('Wallet connection failed: ' + result.error);
     }
@@ -404,58 +437,80 @@ function DeveloperDashboard() {
                 
                 <div style={{
                   display: 'grid',
-                  gridTemplateColumns: '1fr 1fr',
-                  gap: '16px',
-                  marginBottom: '24px'
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
+                  gap: '12px',
+                  marginBottom: '20px'
                 }}>
                   <div style={{
                     background: '#f8fafc',
-                    padding: '16px',
-                    borderRadius: '12px',
-                    border: '1px solid #e2e8f0'
+                    padding: '12px',
+                    borderRadius: '8px',
+                    textAlign: 'center'
                   }}>
                     <div style={{
-                      fontSize: '12px',
-                      color: '#64748b',
-                      fontWeight: '600',
-                      marginBottom: '4px',
-                      textTransform: 'uppercase',
-                      letterSpacing: '0.05em'
-                    }}>Project Area</div>
-                    <div style={{
-                      fontSize: '18px',
+                      fontSize: '16px',
                       fontWeight: '700',
                       color: '#0f172a'
                     }}>{project.area}</div>
                     <div style={{
-                      fontSize: '12px',
-                      color: '#64748b'
-                    }}>hectares</div>
+                      fontSize: '11px',
+                      color: '#64748b',
+                      fontWeight: '600'
+                    }}>HECTARES</div>
                   </div>
                   
                   <div style={{
                     background: '#f0fdf4',
-                    padding: '16px',
-                    borderRadius: '12px',
-                    border: '1px solid #bbf7d0'
+                    padding: '12px',
+                    borderRadius: '8px',
+                    textAlign: 'center'
                   }}>
                     <div style={{
-                      fontSize: '12px',
-                      color: '#166534',
-                      fontWeight: '600',
-                      marginBottom: '4px',
-                      textTransform: 'uppercase',
-                      letterSpacing: '0.05em'
-                    }}>Credits Issued</div>
-                    <div style={{
-                      fontSize: '18px',
+                      fontSize: '16px',
                       fontWeight: '700',
                       color: '#15803d'
-                    }}>{project.creditsIssued || 0}</div>
+                    }}>{projectCredits[project._id]?.availableCredits || 0}</div>
                     <div style={{
-                      fontSize: '12px',
-                      color: '#166534'
-                    }}>CCI tokens</div>
+                      fontSize: '11px',
+                      color: '#166534',
+                      fontWeight: '600'
+                    }}>AVAILABLE</div>
+                  </div>
+                  
+                  <div style={{
+                    background: '#fffbeb',
+                    padding: '12px',
+                    borderRadius: '8px',
+                    textAlign: 'center'
+                  }}>
+                    <div style={{
+                      fontSize: '16px',
+                      fontWeight: '700',
+                      color: '#d97706'
+                    }}>{projectCredits[project._id]?.alreadyListed || 0}</div>
+                    <div style={{
+                      fontSize: '11px',
+                      color: '#92400e',
+                      fontWeight: '600'
+                    }}>LISTED</div>
+                  </div>
+                  
+                  <div style={{
+                    background: '#fef2f2',
+                    padding: '12px',
+                    borderRadius: '8px',
+                    textAlign: 'center'
+                  }}>
+                    <div style={{
+                      fontSize: '16px',
+                      fontWeight: '700',
+                      color: '#dc2626'
+                    }}>{projectCredits[project._id]?.totalSold || 0}</div>
+                    <div style={{
+                      fontSize: '11px',
+                      color: '#991b1b',
+                      fontWeight: '600'
+                    }}>SOLD</div>
                   </div>
                 </div>
                 
@@ -486,7 +541,7 @@ function DeveloperDashboard() {
                     View Details
                   </button>
                   
-                  {project.status === 'approved' && project.creditsIssued > 0 && (
+                  {project.status === 'approved' && (projectCredits[project._id]?.availableCredits || 0) > 0 && (
                     <button 
                       onClick={() => handleSellCredits(project)}
                       style={{

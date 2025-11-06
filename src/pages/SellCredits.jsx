@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { listCreditsForSale } from '../services/api';
+import { listCreditsForSale, getAvailableCredits } from '../services/api';
+import web3Service from '../services/web3';
 
 function SellCredits() {
   const location = useLocation();
@@ -13,12 +14,33 @@ function SellCredits() {
     totalValue: 0
   });
   const [loading, setLoading] = useState(false);
+  const [availableCredits, setAvailableCredits] = useState({
+    availableToList: 0,
+    alreadyListed: 0,
+    totalSold: 0
+  });
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (!project) {
       navigate('/dashboard');
       return;
     }
+    
+    const fetchAvailableCredits = async () => {
+      try {
+        const user = JSON.parse(localStorage.getItem('user'));
+        const data = await getAvailableCredits(project._id, user.id);
+        setAvailableCredits({
+          availableToList: data.availableCredits,
+          alreadyListed: data.alreadyListed,
+          totalSold: data.totalSold
+        });
+      } catch (error) {
+        console.error('Error fetching available credits:', error);
+      }
+    };
+    
+    fetchAvailableCredits();
     
     const total = parseFloat(sellData.creditsToSell || 0) * parseFloat(sellData.pricePerCredit || 0);
     setSellData(prev => ({ ...prev, totalValue: total }));
@@ -29,14 +51,31 @@ function SellCredits() {
     setLoading(true);
     
     try {
+      // Check if seller has carbon credits first
+      const bccBalance = await web3Service.getBCCBalance();
+      if (parseInt(bccBalance) < parseInt(sellData.creditsToSell)) {
+        throw new Error(`Insufficient carbon credits. You have ${bccBalance} BCC but trying to sell ${sellData.creditsToSell} BCC. Please mint credits first.`);
+      }
+      
+      // First create blockchain listing
+      const contractResult = await web3Service.listCreditsOnContract(
+        parseInt(sellData.creditsToSell),
+        0, // POL price
+        parseFloat(sellData.pricePerCredit) // USDC price (will be converted in web3Service)
+      );
+      
+      // Only create database listing if blockchain succeeds
       await listCreditsForSale({
         projectId: project._id,
-        creditsToSell: parseInt(sellData.creditsToSell),
+        creditAmount: parseInt(sellData.creditsToSell),
         pricePerCredit: parseFloat(sellData.pricePerCredit),
-        sellerId: JSON.parse(localStorage.getItem('user'))._id
+        userId: JSON.parse(localStorage.getItem('user')).id,
+        description: `${sellData.creditsToSell} verified carbon credits from ${project.name}`,
+        contractListingId: contractResult.contractListingId
       });
       
-      alert('Credits listed for sale successfully!');
+      alert(`Credits listed successfully! Blockchain TX: ${contractResult.txHash}`);
+      
       navigate('/dashboard');
     } catch (error) {
       alert('Failed to list credits: ' + error.message);
@@ -174,7 +213,7 @@ function SellCredits() {
                   type="number"
                   value={sellData.creditsToSell}
                   onChange={(e) => setSellData({...sellData, creditsToSell: e.target.value})}
-                  max={project.creditsIssued}
+                  max={availableCredits.availableToList}
                   min="1"
                   placeholder="0"
                   required
@@ -203,7 +242,9 @@ function SellCredits() {
                   marginTop: '4px',
                   display: 'block'
                 }}>
-                  Maximum: {project.creditsIssued} credits available
+                  Available to list: {availableCredits.availableToList} credits
+                  {availableCredits.alreadyListed > 0 && ` (${availableCredits.alreadyListed} already listed)`}
+                  {availableCredits.totalSold > 0 && ` (${availableCredits.totalSold} sold)`}
                 </small>
               </div>
 
@@ -215,7 +256,7 @@ function SellCredits() {
                   color: '#374151',
                   marginBottom: '8px'
                 }}>
-                  Price per Credit (USDT) *
+                  Price per Credit (USDC) *
                 </label>
                 <input
                   type="number"
@@ -250,7 +291,7 @@ function SellCredits() {
                   marginTop: '4px',
                   display: 'block'
                 }}>
-                  Market range: $4.00 - $8.00 USDT per credit
+                  Market range: $4.00 - $8.00 USDC per credit
                 </small>
               </div>
             </div>
@@ -344,7 +385,7 @@ function SellCredits() {
                 lineHeight: '1.6'
               }}>
                 <li>Credits will be locked in the marketplace contract until sold</li>
-                <li>You will receive USDT payments directly to your wallet</li>
+                <li>You will receive USDC payments directly to your wallet</li>
                 <li>Transactions are processed automatically via smart contracts</li>
                 <li>All sales are final and cannot be reversed</li>
               </ul>

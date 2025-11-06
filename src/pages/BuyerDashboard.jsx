@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { getMarketplaceListings, purchaseCredits, getUserWallet, getUserPortfolio, getTransactionHistory, getPortfolioAnalytics, transferCredits, retireCredits } from '../services/api';
+import web3Service from '../services/web3';
 
 function BuyerDashboard() {
   const [activeTab, setActiveTab] = useState('marketplace');
@@ -10,6 +11,10 @@ function BuyerDashboard() {
   const [wallet, setWallet] = useState(null);
   const [loading, setLoading] = useState(true);
   const [purchasing, setPurchasing] = useState({});
+  const [walletConnected, setWalletConnected] = useState(false);
+  const [walletAddress, setWalletAddress] = useState('');
+  const [usdcBalance, setUsdcBalance] = useState('0');
+  const [bccBalance, setBccBalance] = useState('0');
   const [transferForm, setTransferForm] = useState({ projectId: '', amount: '', walletAddress: '' });
   const [retireForm, setRetireForm] = useState({ projectId: '', amount: '', reason: '' });
 
@@ -30,9 +35,10 @@ function BuyerDashboard() {
   const fetchListings = async () => {
     try {
       const data = await getMarketplaceListings();
-      setListings(data);
+      setListings(data.listings || []);
     } catch (error) {
       console.error('Error fetching listings:', error);
+      setListings([]);
     } finally {
       setLoading(false);
     }
@@ -42,9 +48,10 @@ function BuyerDashboard() {
     try {
       const user = JSON.parse(localStorage.getItem('user'));
       const data = await getUserWallet(user.id, 'buyer');
-      setWallet(data);
+      setWallet(data.wallet || {});
     } catch (error) {
       console.error('Error fetching wallet:', error);
+      setWallet({});
     }
   };
 
@@ -52,9 +59,11 @@ function BuyerDashboard() {
     try {
       const user = JSON.parse(localStorage.getItem('user'));
       const data = await getUserPortfolio(user.id);
-      setPortfolio(data);
+      console.log('Portfolio data received:', data);
+      setPortfolio(data || []);
     } catch (error) {
       console.error('Error fetching portfolio:', error);
+      setPortfolio([]);
     }
   };
 
@@ -62,9 +71,10 @@ function BuyerDashboard() {
     try {
       const user = JSON.parse(localStorage.getItem('user'));
       const data = await getTransactionHistory(user.id);
-      setTransactions(data);
+      setTransactions(data || []);
     } catch (error) {
       console.error('Error fetching transactions:', error);
+      setTransactions([]);
     }
   };
 
@@ -72,26 +82,37 @@ function BuyerDashboard() {
     try {
       const user = JSON.parse(localStorage.getItem('user'));
       const data = await getPortfolioAnalytics(user.id);
-      setAnalytics(data);
+      console.log('Analytics data received:', data);
+      setAnalytics(data || {});
     } catch (error) {
       console.error('Error fetching analytics:', error);
+      setAnalytics({
+        totalCredits: 0,
+        totalInvestment: 0,
+        co2Offset: 0,
+        treesEquivalent: 0,
+        projectCount: 0
+      });
     }
   };
 
   const handlePurchase = async (listingId, amount, totalPrice) => {
+    if (!walletConnected) {
+      alert('Please connect your wallet first');
+      return;
+    }
+    
     setPurchasing(prev => ({ ...prev, [listingId]: true }));
     
     try {
-      await purchaseCredits({
-        listingId,
-        amount,
-        totalPrice,
-        buyerId: JSON.parse(localStorage.getItem('user')).id
-      });
+      // Use web3Service for blockchain transaction + database update
+      const txHash = await web3Service.buyCredits(listingId, amount, totalPrice);
       
       await fetchAllData();
-      alert('Credits purchased successfully!');
+      await updateBalances(); // Refresh balances after purchase
+      alert(`Credits purchased successfully! Transaction: ${txHash}`);
     } catch (error) {
+      console.error('Purchase error:', error);
       alert('Purchase failed: ' + error.message);
     } finally {
       setPurchasing(prev => ({ ...prev, [listingId]: false }));
@@ -121,6 +142,13 @@ function BuyerDashboard() {
     e.preventDefault();
     try {
       const user = JSON.parse(localStorage.getItem('user'));
+      console.log('Retiring credits:', {
+        userId: user.id,
+        projectId: retireForm.projectId,
+        amount: parseInt(retireForm.amount),
+        reason: retireForm.reason
+      });
+      
       const result = await retireCredits({
         userId: user.id,
         projectId: retireForm.projectId,
@@ -128,11 +156,62 @@ function BuyerDashboard() {
         reason: retireForm.reason
       });
       
+      console.log('Retire result:', result);
+      
       await fetchAllData();
       setRetireForm({ projectId: '', amount: '', reason: '' });
       alert(`Credits retired successfully! Certificate ID: ${result.certificateId}`);
     } catch (error) {
-      alert('Retirement failed: ' + error.message);
+      console.error('Retirement error:', error);
+      alert('Retirement failed: ' + (error.response?.data?.error || error.message));
+    }
+  };
+
+  const updateBalances = async () => {
+    try {
+      const usdc = await web3Service.getUSDCBalance();
+      const bcc = await web3Service.getBCCBalance();
+      setUsdcBalance(usdc);
+      setBccBalance(bcc);
+      console.log('Updated balances:', { usdc, bcc });
+    } catch (error) {
+      console.error('Error updating balances:', error);
+    }
+  };
+
+  const connectWallet = async () => {
+    const result = await web3Service.connectWallet();
+    if (result.success) {
+      setWalletConnected(true);
+      setWalletAddress(result.account);
+      
+      // Update balances after connecting
+      await updateBalances();
+      
+      // Save wallet address to database
+      try {
+        const user = JSON.parse(localStorage.getItem('user'));
+        const response = await fetch('http://localhost:5000/api/auth/connect-wallet', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${localStorage.getItem('token')}`
+          },
+          body: JSON.stringify({
+            userId: user.id,
+            walletAddress: result.account
+          })
+        });
+        
+        if (response.ok) {
+          user.walletAddress = result.account;
+          localStorage.setItem('user', JSON.stringify(user));
+        }
+      } catch (error) {
+        console.error('Failed to save wallet address:', error);
+      }
+    } else {
+      alert('Wallet connection failed: ' + result.error);
     }
   };
 
@@ -217,40 +296,86 @@ function BuyerDashboard() {
               }}>Manage your carbon credits portfolio and marketplace activities</p>
             </div>
             
-            {wallet && (
-              <div style={{
-                background: '#f8fafc',
-                padding: '20px',
-                borderRadius: '16px',
-                border: '1px solid #e2e8f0',
-                minWidth: '200px'
-              }}>
+            <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
+              {!walletConnected ? (
+                <button 
+                  onClick={connectWallet}
+                  style={{
+                    background: 'linear-gradient(135deg, #3b82f6, #1d4ed8)',
+                    color: 'white',
+                    padding: '12px 24px',
+                    border: 'none',
+                    borderRadius: '12px',
+                    fontSize: '14px',
+                    fontWeight: '600',
+                    cursor: 'pointer',
+                    boxShadow: '0 4px 12px rgba(59,130,246,0.3)',
+                    transition: 'all 0.2s ease'
+                  }}
+                >
+                  Connect Wallet
+                </button>
+              ) : (
                 <div style={{
-                  fontSize: '12px',
-                  color: '#64748b',
-                  fontWeight: '600',
-                  marginBottom: '8px',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.05em'
-                }}>Your Balance</div>
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '12px',
+                  background: '#f8fafc',
+                  padding: '12px 16px',
+                  borderRadius: '12px',
+                  border: '1px solid #e2e8f0'
+                }}>
+                  <div style={{
+                    width: '8px',
+                    height: '8px',
+                    background: '#10b981',
+                    borderRadius: '50%'
+                  }}></div>
+                  <span style={{ 
+                    fontSize: '14px', 
+                    fontWeight: '600', 
+                    color: '#374151' 
+                  }}>
+                    {walletAddress.slice(0, 6)}...{walletAddress.slice(-4)}
+                  </span>
+                </div>
+              )}
+              
+              {wallet && (
                 <div style={{
-                  fontSize: '20px',
-                  fontWeight: '700',
-                  color: '#0f172a',
-                  marginBottom: '4px'
-                }}>${wallet.balance || 0}</div>
-                <div style={{
-                  fontSize: '14px',
-                  color: '#64748b'
-                }}>USDT Available</div>
-                <div style={{
-                  fontSize: '16px',
-                  fontWeight: '600',
-                  color: '#059669',
-                  marginTop: '8px'
-                }}>{analytics.totalCredits || 0} CCI</div>
-              </div>
-            )}
+                  background: '#f8fafc',
+                  padding: '20px',
+                  borderRadius: '16px',
+                  border: '1px solid #e2e8f0',
+                  minWidth: '200px'
+                }}>
+                  <div style={{
+                    fontSize: '12px',
+                    color: '#64748b',
+                    fontWeight: '600',
+                    marginBottom: '8px',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.05em'
+                  }}>Your Balance</div>
+                  <div style={{
+                    fontSize: '20px',
+                    fontWeight: '700',
+                    color: '#0f172a',
+                    marginBottom: '4px'
+                  }}>{parseFloat(usdcBalance).toFixed(2)} USDC</div>
+                  <div style={{
+                    fontSize: '14px',
+                    color: '#64748b'
+                  }}>Available Balance</div>
+                  <div style={{
+                    fontSize: '16px',
+                    fontWeight: '600',
+                    color: '#059669',
+                    marginTop: '8px'
+                  }}>{bccBalance} BCC</div>
+                </div>
+              )}
+            </div>
           </div>
           
           {/* Tab Navigation */}
@@ -323,7 +448,7 @@ function BuyerDashboard() {
                       </div>
                     </div>
                     <button
-                      onClick={() => handlePurchase(listing._id, listing.creditsAvailable, listing.creditsAvailable * listing.pricePerCredit)}
+                      onClick={() => handlePurchase(listing._id, listing.creditsAvailable, Number((listing.creditsAvailable * listing.pricePerCredit).toFixed(6)))}
                       disabled={purchasing[listing._id]}
                       style={{
                         width: '100%',
@@ -428,11 +553,16 @@ function BuyerDashboard() {
                     style={{ width: '100%', padding: '12px', border: '1px solid #e5e7eb', borderRadius: '8px' }}
                   >
                     <option value="">Choose project</option>
-                    {portfolio.map(item => (
-                      <option key={item._id} value={item.project._id}>
-                        {item.project.name} ({item.availableCredits} available)
-                      </option>
-                    ))}
+                    {portfolio.filter(item => item.availableCredits > 0).map(item => {
+                      console.log('Transfer dropdown item:', item);
+                      return (
+                        <option key={item._id} value={item.project._id}>
+                          {item.project?.name || 'Unknown Project'} ({item.availableCredits} available)
+                        </option>
+                      );
+                    })}
+                    {portfolio.length === 0 && <option disabled>No credits available</option>}
+                    {portfolio.length > 0 && portfolio.filter(item => item.availableCredits > 0).length === 0 && <option disabled>No available credits to transfer</option>}
                   </select>
                 </div>
                 <div style={{ marginBottom: '20px' }}>
@@ -490,11 +620,16 @@ function BuyerDashboard() {
                     style={{ width: '100%', padding: '12px', border: '1px solid #e5e7eb', borderRadius: '8px' }}
                   >
                     <option value="">Choose project</option>
-                    {portfolio.map(item => (
-                      <option key={item._id} value={item.project._id}>
-                        {item.project.name} ({item.availableCredits} available)
-                      </option>
-                    ))}
+                    {portfolio.filter(item => item.availableCredits > 0).map(item => {
+                      console.log('Retire dropdown item:', item);
+                      return (
+                        <option key={item._id} value={item.project._id}>
+                          {item.project?.name || 'Unknown Project'} ({item.availableCredits} available)
+                        </option>
+                      );
+                    })}
+                    {portfolio.length === 0 && <option disabled>No credits available</option>}
+                    {portfolio.length > 0 && portfolio.filter(item => item.availableCredits > 0).length === 0 && <option disabled>No available credits to retire</option>}
                   </select>
                 </div>
                 <div style={{ marginBottom: '20px' }}>
